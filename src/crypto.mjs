@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { buildPoseidon } from 'circomlibjs';
 import { AbiCoder, keccak256 } from 'ethers';
 import { groth16 } from 'snarkjs';
+import { loadArtifacts } from './chain.mjs';
 
 export const FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
 const WORDS = 32;
@@ -58,6 +59,7 @@ export async function digestFile(file) {
 }
 
 export async function proveOffer(file, { seller, buyer, nonce, digest, key }) {
+  if (typeof key !== 'bigint' || key <= 0n || key >= FIELD) throw new Error('Khóa nằm ngoài miền hợp lệ.');
   const hash = await hashFunction();
   const words = pack(file);
   const length = file.length;
@@ -70,8 +72,9 @@ export async function proveOffer(file, { seller, buyer, nonce, digest, key }) {
     digest: digest.toString(), keyHash: keyHash.toString(), ciphertext: ciphertext.map(String),
     key: key.toString(), words: words.map(String),
   };
+  const { zkey } = await loadArtifacts();
   const { proof, publicSignals } = await groth16.fullProve(
-    input, 'build/file-sale_js/file-sale.wasm', 'build/file-sale.zkey', undefined, undefined, { singleThread: true },
+    input, 'build/file-sale_js/file-sale.wasm', zkey, undefined, undefined, { singleThread: true },
   );
   if (publicSignals.length !== values.length || publicSignals.some((value, i) => BigInt(value) !== values[i])) {
     throw new Error('Thứ tự tín hiệu công khai không khớp hợp đồng.');
@@ -82,11 +85,12 @@ export async function proveOffer(file, { seller, buyer, nonce, digest, key }) {
   return { length, keyHash, ciphertext, proof: { a, b, c } };
 }
 
-export async function recoverFile(offer) {
+export async function recoverFile(offer, expectedDigest = BigInt(offer.terms.digest)) {
   if (offer.state !== 'Paid') throw new Error('Chỉ giải mã sau khi giao dịch đã thanh toán.');
   const hash = await hashFunction();
   const { seller, terms, ciphertext } = offer;
   const key = BigInt(offer.key);
+  if (key <= 0n || key >= FIELD || hash([key]) !== BigInt(terms.keyHash)) throw new Error('Khóa giao tệp không hợp lệ.');
   const words = masks(hash, seller, terms.buyer, terms.nonce, key).map((mask, i) => field(BigInt(ciphertext[i]) - mask));
   const file = Buffer.alloc(MAX_BYTES);
   for (const [i, word] of words.entries()) {
@@ -97,7 +101,7 @@ export async function recoverFile(offer) {
   }
   const length = Number(terms.length);
   const plaintext = file.subarray(0, length);
-  if (file.subarray(length).some(byte => byte !== 0) || await digestFile(plaintext) !== BigInt(terms.digest)) {
+  if (file.subarray(length).some(byte => byte !== 0) || await digestFile(plaintext) !== expectedDigest) {
     throw new Error('Tệp giải mã không khớp digest đã thỏa thuận.');
   }
   return plaintext;

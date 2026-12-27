@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { getAddress, isHexString, verifyMessage } from 'ethers';
 import { RequestError } from './chain.mjs';
@@ -22,7 +23,8 @@ async function readJson(request) {
   }
 }
 
-export async function startGateway(chain, port = 8546) {
+export async function startGateway(chain, port = 8546, now = Date.now) {
+  const challenges = new Map();
   const server = createServer(async (request, response) => {
     function send(status, data) {
       response.writeHead(status, {
@@ -46,15 +48,45 @@ export async function startGateway(chain, port = 8546) {
         if (!isHexString(raw, true)) throw new RequestError('Cần cung cấp giao dịch đã ký dưới dạng hex.');
         return send(200, await chain.submit(raw));
       }
+      if (request.method === 'POST' && path === '/refund') {
+        const body = await readJson(request);
+        if (Object.keys(body).length !== 1 || !isHexString(body.id, 32)) {
+          throw new RequestError('Chỉ chấp nhận ID chào bán 32 byte.');
+        }
+        return send(200, await chain.relayRefund(body.id));
+      }
+      if (request.method === 'POST' && path === '/challenge') {
+        const { id } = await readJson(request);
+        if (!isHexString(id, 32)) throw new RequestError('ID không hợp lệ.');
+        const offer = await chain.getOffer(id);
+        if (!offer) return send(404, { error: 'Không tìm thấy chào bán.' });
+        if (offer.state !== 'Paid') throw new RequestError('Chỉ giải mã sau khi giao dịch đã thanh toán.');
+        const time = now();
+        for (const [nonce, entry] of challenges) {
+          if (entry.expires <= time) challenges.delete(nonce);
+        }
+        if (challenges.size >= 1024) return send(429, { error: 'Quá nhiều yêu cầu. Thử lại sau.' });
+        const nonce = randomBytes(32).toString('hex');
+        const expires = time + 60_000;
+        challenges.set(nonce, { id: offer.id, buyer: offer.terms.buyer, nonce, expires });
+        return send(200, { nonce, expires });
+      }
       if (request.method === 'POST' && path === '/delivery') {
-        const { id, signature } = await readJson(request);
+        const { id, nonce, signature } = await readJson(request);
         if (!isHexString(id, 32) || !isHexString(signature, 65)) throw new RequestError('ID hoặc chữ ký không hợp lệ.');
+        const challenge = challenges.get(nonce);
+        if (!challenge || challenge.id !== id.toLowerCase() || challenge.expires <= now()) {
+          throw new RequestError('Challenge sai, đã dùng hoặc hết hạn.');
+        }
         let signer;
         try {
-          signer = verifyMessage(deliveryMessage(chain.info, id), signature);
+          signer = verifyMessage(deliveryMessage(chain.info, challenge.id, challenge.buyer, challenge), signature);
         } catch {
           throw new RequestError('Chữ ký không hợp lệ.');
         }
+        if (signer !== challenge.buyer) return send(403, { error: 'Chỉ người mua mới có thể tải tệp.' });
+        // Consume before yielding so concurrent requests cannot both succeed.
+        challenges.delete(nonce);
         const offer = await chain.getOffer(id);
         if (!offer) return send(404, { error: 'Không tìm thấy chào bán.' });
         if (signer !== offer.terms.buyer) return send(403, { error: 'Chỉ người mua mới có thể tải tệp.' });

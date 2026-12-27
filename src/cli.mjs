@@ -5,7 +5,8 @@ import { Wallet, getAddress, isHexString, parseEther } from 'ethers';
 import { loadArtifacts } from './chain.mjs';
 import { json } from './gateway.mjs';
 import { checkTerms, createClient, sendCall } from './client.mjs';
-import { FIELD, digestFile, offerId, proveOffer, randomKey, randomNonce, recoverFile } from './crypto.mjs';
+import { approval, downloadApproved, saveApproval } from './receipt.mjs';
+import { FIELD, digestFile, offerId, proveOffer, randomKey, randomNonce } from './crypto.mjs';
 
 const commands = {
   wallet: ['out'],
@@ -16,7 +17,7 @@ const commands = {
   status: ['id'],
   fund: ['wallet', 'seller', 'id', 'digest', 'price', 'blocks'],
   claim: ['wallet', 'secret'],
-  refund: ['wallet', 'id'],
+  refund: ['id'],
   download: ['wallet', 'id', 'out'],
 };
 
@@ -40,15 +41,18 @@ async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help') {
     for (const [name, fields] of Object.entries(commands)) {
-      console.log(`npm run trade -- ${name}${fields.map(field => ` --${field} <${field}>`).join('')}`);
+      const optional = name === 'refund' ? ' [--wallet <wallet>]' : '';
+      console.log(`npm run trade -- ${name}${fields.map(field => ` --${field} <${field}>`).join('')}${optional}`);
     }
     return;
   }
   if (!Object.hasOwn(commands, command)) throw new Error('Lệnh không xác định. Dùng --help để xem cách chạy.');
   const required = commands[command];
+  const options = [...required, 'url'];
+  if (command === 'refund') options.push('wallet');
   const { values } = parseArgs({
     args,
-    options: Object.fromEntries([...required, 'url'].map(name => [name, { type: 'string' }])),
+    options: Object.fromEntries(options.map(name => [name, { type: 'string' }])),
   });
   for (const name of required) if (!values[name]) throw new Error(`Thiếu --${name}.`);
   if (values.id && !isHexString(values.id, 32)) throw new Error('ID phải là chuỗi hex 32 byte.');
@@ -65,32 +69,38 @@ async function main() {
   if (command === 'balance') return client.account(wallet.address);
   if (command === 'block') return client.block();
   if (command === 'status') return client.offer(values.id);
+  if (command === 'refund' && !wallet) return client.refund(values.id);
+  const receiptPath = values.id && `${values.wallet}.${values.id.toLowerCase()}.receipt.json`;
   if (command === 'download') {
-    const file = await recoverFile(await client.delivery(values.id, wallet));
+    const approved = JSON.parse(await readFile(receiptPath, 'utf8'));
+    const file = await downloadApproved(client, values.id, wallet, approved);
     await writeNew(values.out, file);
     return { file: values.out, bytes: file.length };
   }
 
   const { escrow: { abi } } = await loadArtifacts();
+  const network = await client.network();
   if (command === 'offer') {
     const terms = { ...agreed(values), buyer: getAddress(values.buyer), nonce: randomNonce() };
     const key = randomKey();
     const id = offerId(wallet.address, terms.buyer, terms.nonce);
     const file = await readFile(values.file);
     const { length, keyHash, ciphertext, proof } = await proveOffer(file, { ...terms, seller: wallet.address, key });
-    const { address, chainId } = await client.network();
+    const { address, chainId } = network;
     await writeNew(values.secret, json({ id, key, contract: address, chainId, seller: wallet.address }));
-    const receipt = await sendCall(client, abi, wallet, 'createOffer', [{ ...terms, length, keyHash }, ciphertext, proof]);
+    const receipt = await sendCall(client, abi, wallet, 'createOffer', [{ ...terms, length, keyHash }, ciphertext, proof], { network });
     return { id, ...receipt };
   }
   if (command === 'fund') {
     const terms = agreed(values);
-    checkTerms(await client.offer(values.id), { ...terms, seller: values.seller, buyer: wallet.address });
-    return sendCall(client, abi, wallet, 'fund', [values.id], { value: terms.price });
+    const offer = await client.offer(values.id);
+    checkTerms(offer, { ...terms, seller: values.seller, buyer: wallet.address });
+    await saveApproval(receiptPath, approval(network, values.id, wallet.address, offer));
+    const receipt = await sendCall(client, abi, wallet, 'fund', [values.id], { value: terms.price, network });
+    return { ...receipt, receiptPath };
   }
   if (command === 'claim') {
     const { id, key, contract, chainId, seller } = JSON.parse(await readFile(values.secret, 'utf8'));
-    const network = await client.network();
     if (contract !== network.address || chainId !== network.chainId || seller !== wallet.address) {
       throw new Error('Tệp khóa không thuộc mạng hoặc ví Alice đang dùng.');
     }
@@ -99,9 +109,9 @@ async function main() {
     if (offer.state !== 'Funded' || number + 1 >= offer.deadlineBlock) {
       throw new Error('Giao dịch chưa được ký quỹ hoặc không còn block hợp lệ để claim.');
     }
-    return sendCall(client, abi, wallet, 'claim', [id, key]);
+    return sendCall(client, abi, wallet, 'claim', [id, key], { network });
   }
-  return sendCall(client, abi, wallet, 'refund', [values.id]);
+  return sendCall(client, abi, wallet, 'refund', [values.id], { network });
 }
 
 try {

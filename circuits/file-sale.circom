@@ -14,6 +14,11 @@ template FileSale() {
     signal input key;
     signal input words[32];
 
+    // A field element has an inverse exactly when it can be opened by claim.
+    component zeroKey = IsZero();
+    zeroKey.in <== key;
+    zeroKey.out === 0;
+
     // Each word holds 31 bytes in little-endian order.
     component bits[32];
     component endAt[993];

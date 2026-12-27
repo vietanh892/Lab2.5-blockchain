@@ -15,7 +15,7 @@ npm.cmd test
 npm.cmd run demo
 ```
 
-`setup` tải tệp Powers of Tau khoảng 38 MB, kiểm tra mã BLAKE2b-512 và tạo khóa chứng minh cục bộ. Trên Windows, lệnh cũng tải bản dành cho x64 của Circom 2.2.3 và kiểm tra SHA-256. Quá trình biên dịch và tạo khóa có thể mất vài phút. Ganache có thể hiện thông báo dùng triển khai Node.js thay cho µWS trên Node 22.
+`setup` tải Powers of Tau (~38 MB, kiểm BLAKE2b-512) và trên Windows x64 tải Circom 2.2.3 (kiểm SHA-256). Lệnh biên dịch mạch, tạo hoặc kiểm tra zkey theo SHA-256 của R1CS, xuất verifier Groth16 và biên dịch Solidity. Có thể mất vài phút. Ganache có thể dùng bản Node.js dự phòng khi thiếu µWS.
 
 `demo` dựng một chuỗi riêng, chạy các lệnh Alice và Bob qua API, rồi kiểm tra tệp nhận được giống từng byte với tệp gốc. Đường dẫn tệp nhận được xuất hiện cuối log.
 
@@ -50,7 +50,7 @@ npm.cmd run trade -- status --id $id
 npm.cmd run trade -- fund --wallet .local/bob.json --seller $alice --id $id --digest $digest --price 0.1 --blocks 30
 ```
 
-Lệnh `fund` của Bob kiểm tra người bán, người mua, digest, giá và thời hạn với điều khoản đã thống nhất. Hợp đồng đã xác minh bằng chứng trước khi chào bán xuất hiện ở trạng thái `Open`. Thời hạn bắt đầu ở block chứa giao dịch `fund`. Alice giữ riêng tệp `.local/sale-key.json` chứa khóa giải mã. Hai bên chỉ chia sẻ địa chỉ ví, điều khoản và ID.
+Alice giữ riêng `.local/sale-key.json`. Chỉ chia sẻ địa chỉ ví, điều khoản và ID. Hợp đồng xác minh proof trước khi mở bán. Bob kiểm tra hai địa chỉ, digest, giá và thời hạn. Trước khi gửi ETH, CLI lưu điều khoản đã duyệt, mạng, hợp đồng, ID và mã băm bản mã cạnh ví tại `<đường-dẫn-ví>.<id>.receipt.json`. Giữ tệp này cùng ví để tải lại. Đây là biên nhận phê duyệt cục bộ. Dùng `status` để xác nhận trạng thái trên chuỗi.
 
 ### 3. Alice nhận ETH, Bob tải tệp
 
@@ -60,7 +60,7 @@ npm.cmd run trade -- download --wallet .local/bob.json --id $id --out .local/rec
 Get-FileHash -Algorithm SHA256 -Path examples/message.txt,.local/received.txt
 ```
 
-Hai mã SHA-256 ở bước cuối dùng để đối chiếu tệp ở máy lab. Điều kiện `V(m)` trong giao thức vẫn dùng Poseidon. Dùng đường dẫn mới cho khóa và tệp tải về khi làm lần hai. CLI bảo vệ tệp cũ bằng cách từ chối ghi đè.
+Alice phải claim trước `deadlineBlock` tính từ block fund. Mỗi lần tải, Bob ký challenge dùng một lần, hiệu lực 60 giây. CLI kiểm tra biên nhận và digest Poseidon trước khi ghi. SHA-256 chỉ dùng để đối chiếu hai tệp mẫu. Chọn đường dẫn mới khi tải lại vì CLI từ chối ghi đè.
 
 ### 4. Gian lận và quá hạn
 
@@ -68,11 +68,17 @@ Hai mã SHA-256 ở bước cuối dùng để đối chiếu tệp ở máy lab
 - Tạo một chào bán mới với tên tệp khóa khác, ví dụ `.local/timeout-key.json`, và dùng `--blocks 3` trên cả hai lệnh `offer` và `fund`. Gán lại `$id` theo ID mới. Alice để giao dịch hết hạn. Dùng `status --id $id` đọc `deadlineBlock` và dùng `block` để xem chiều cao hiện tại. Khi chiều cao đạt hoặc vượt hạn, chạy lệnh dưới đây.
 
 ```powershell
-npm.cmd run trade -- refund --wallet .local/bob.json --id $id
+npm.cmd run trade -- refund --id $id
 npm.cmd run trade -- status --id $id
 ```
 
-Kết quả là `Refunded`. Bob nhận lại đủ khoản ký quỹ và tự trả phí gas cho các giao dịch thành công. `balance --wallet .local/bob.json` xem số dư theo wei.
+Khi node hoạt động và ví operator đủ ETH, lệnh trên yêu cầu operator trả gas qua `POST /refund` chỉ nhận trường `id`. Bob nhận lại toàn bộ tiền gốc ngay cả khi ví hết ETH. Nếu operator thiếu phí, bất kỳ ví có đủ gas nào cũng có thể chạy `npm.cmd run trade -- refund --id $id --wallet .local/alice.json` với đường dẫn ví của người trả phí. Chỉ buyer đã lưu nhận tiền. Không tự động hoàn. Phí fund vẫn do Bob chịu.
+
+## Khởi động lại và đổi phiên bản
+
+- Nếu mất kết nối lúc gửi, chạy `npm.cmd run trade -- status --id $id` trước khi thử lại. Nếu chưa nhận được ID sau lệnh offer, đọc riêng thuộc tính `id` trong tệp khóa. Chỉ fund lại khi còn `Open`. Với `Paid`, chạy lại download. Với `Funded` đã hết hạn, chạy refund. Không gửi lại khi đã `Refunded`.
+- Dừng node bằng Ctrl+C trước khi sao lưu. Giữ đồng bộ toàn bộ thư mục `--data` (cả `chain/` và `operator.json`), `build/`, phiên bản mã nguồn, ví, biên nhận và khóa riêng. Khi khôi phục, dùng đúng bộ dữ liệu và phiên bản đó. Mất DB vĩnh viễn hoặc quay lui về bản sao cũ sau khi lộ khóa có thể phá vỡ bảo đảm của lab.
+- Mạch và hợp đồng mới cần deployment mới. Hoàn tất các đơn cũ bằng phiên bản và bộ build cũ trước khi chuyển. Sau setup, dùng `npm.cmd run start -- --data .local/network-v2 --fund $alice --fund $bob` với thư mục mới, rồi dùng lại chính `--data .local/network-v2` khi khởi động lại. Không xóa DB hay tạo lại zkey cho chuỗi đang dùng. Node sẽ từ chối bytecode không khớp.
 
 ## Kịch bản kiểm thử tự động
 
@@ -83,15 +89,14 @@ Chạy `npm.cmd test` sau `setup`. Bộ kiểm thử dùng ví được tạo ri
 | Dữ liệu hoặc bằng chứng sai | Tệp sai digest, quá 992 byte, sửa bản mã hoặc digest đã chứng minh, đổi địa chỉ người mua hay trình bằng chứng từ ví khác đều bị từ chối. |
 | Ký quỹ và truy cập trước thanh toán | Từ chối sai người mua, sai giá, lấy khóa trước thanh toán, nhận tiền khi chưa ký quỹ, hoàn tiền sớm và yêu cầu JSON-RPC đọc block đang chờ. |
 | Thành công và chống trả hai lần | Từ chối khóa sai và người nhận tiền sai vai trò. Kiểm tra Alice nhận đúng khoản giá sau phí, Bob tải đủ 992 byte nhị phân, ví thứ ba không tải được, và các giao dịch lặp bị từ chối. |
-| Hết hạn và khôi phục | Khởi động lại node giữ nguyên ký quỹ. Chặn lệnh làm lộ khóa khi block kế tiếp đã hết hạn. Sau hạn chỉ Bob được hoàn tiền. Kiểm tra số dư, trạng thái cuối và khóa vẫn kín. |
+| Hết hạn và khôi phục | Kiểm tra block sát hạn, nhiều đơn, ví còn ít hoặc hết ETH, operator và ví khác trả phí. Khởi động lại vẫn giữ ký quỹ và tải được file đã mua. |
+| Ràng buộc và quyền đọc | Từ chối khóa 0 ở mạch, deployment hoặc biên nhận sai, challenge hết hạn, dùng lại hoặc gửi đồng thời. |
 
 ## Mã nguồn và phạm vi triển khai
 
 - `circuits/file-sale.circom` định nghĩa cách kiểm tra tệp, bản mã và cam kết khóa.
 - `contracts/FileEscrow.sol` quản lý chào bán, ký quỹ, thanh toán và hoàn tiền.
-- `src/` chứa ví CLI, mã hóa, node và cổng giao dịch. `test/trade.test.mjs` chứa các kịch bản tích hợp.
-- [Thiết kế Lab 2.5](docs/thiet-ke-lab.md) giải thích giao thức, lý do thiết kế, kịch bản kiểm thử, ưu nhược điểm và hướng mở rộng.
-- [Giải thích mã nguồn](docs/giai-thich-ma-nguon.md) theo dõi luồng từ CLI, mạch Circom và hợp đồng đến cổng giao dịch.
+- `src/` chứa CLI, mã hóa, biên nhận, node và cổng giao dịch. `test/` chứa các kịch bản tự động. Các tài liệu trong `docs/` mô tả phiên bản trước, hãy dùng hướng dẫn ở đây để vận hành phiên bản hiện tại.
 
 Node EVM nằm trong tiến trình của cổng giao dịch. API chỉ đưa ra trạng thái đã ghi block. Nó mô phỏng lệnh nhận tiền và kiểm tra block kế tiếp trước khi đưa giao dịch có khóa vào EVM. API tải tệp chỉ trả khóa cho chữ ký của Bob sau trạng thái `Paid`. Cơ chế này dựa trên node và cổng giao dịch trung thực, kết nối riêng, khóa phía người dùng được giữ kín, và ít nhất một đóng góp thiết lập Groth16 giữ bí mật. Ví demo và tệp khóa để dạng JSON cục bộ trong `.local`. Khi mô phỏng hai vai trò trên một máy, tách quyền đọc các tệp riêng nếu hai người dùng thật cùng truy cập.
 

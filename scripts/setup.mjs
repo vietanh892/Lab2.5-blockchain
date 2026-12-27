@@ -10,7 +10,6 @@ import solc from 'solc';
 const require = createRequire(import.meta.url);
 const snark = require.resolve('snarkjs').replace(/main\.cjs$/, 'cli.cjs');
 const tau = 'build/powersOfTau28_hez_final_15.ptau';
-const zkey = 'build/file-sale.zkey';
 const initialKey = 'build/initial.zkey';
 const verifierPath = 'build/Groth16Verifier.sol';
 const expectedTauHash = '982372c867d229c236091f767e703253249a9b432c1710b4f326306bfa2428a17b06240359606cfe4d580b10a5a1f63fbed499527069c18ae17060472969ae6e';
@@ -60,7 +59,9 @@ if (process.platform === 'win32') {
   run(process.execPath, require.resolve('circom2/cli.js'), ...circuitArgs);
 }
 
-// Keep the same verification key across repeated setup runs.
+// A circuit change needs a new ceremony. Preserve prior keys for older deployments.
+const circuitHash = await fileDigest('build/file-sale.r1cs', 'sha256');
+const zkey = `build/file-sale-${circuitHash}.zkey`;
 if (!await exists(zkey)) {
   const pendingKey = `${zkey}.partial`;
   try {
@@ -85,7 +86,7 @@ const compiled = JSON.parse(solc.compile(JSON.stringify({
   settings: {
     evmVersion: 'shanghai',
     optimizer: { enabled: true, runs: 200 },
-    outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object'] } },
+    outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } },
   },
 })));
 const errors = (compiled.errors ?? []).filter(({ severity }) => severity === 'error');
@@ -93,6 +94,7 @@ if (errors.length) throw new Error(errors.map(({ formattedMessage }) => formatte
 
 const escrow = compiled.contracts['FileEscrow.sol'].FileEscrow;
 const verifier = compiled.contracts['Groth16Verifier.sol'].Groth16Verifier;
-const artifacts = { escrow, verifier };
-await writeFile('build/contracts.json', JSON.stringify(artifacts));
+const artifacts = { escrow, verifier, zkey };
+await writeFile('build/contracts.json.partial', JSON.stringify(artifacts));
+await rename('build/contracts.json.partial', 'build/contracts.json');
 console.log('Đã biên dịch mạch, verifier và hợp đồng ký quỹ.');

@@ -135,9 +135,9 @@ contract FileEscrow {
     function refund(bytes32 id) external {
         Offer storage offer = offers[id];
         if (offer.state != State.Funded) revert InvalidState();
-        if (msg.sender != offer.terms.buyer) revert Unauthorized();
         if (block.number < offer.deadlineBlock) revert RefundTooEarly();
 
+        // Anyone may pay gas, but only the original buyer receives the principal.
         offer.state = State.Refunded;
         (bool sent, ) = payable(offer.terms.buyer).call{value: offer.terms.price}("");
         if (!sent) revert TransferFailed();
